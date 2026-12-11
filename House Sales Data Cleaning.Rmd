@@ -1,0 +1,95 @@
+---
+title: "House Sales Data Cleaning"
+author: "Ryan Wang"
+date: "2026-12-11"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(dplyr)
+```
+
+```{r}
+# Import the data
+house_sales <- read.csv("kc_house_data.csv")
+
+# Inspect the data
+str(house_sales)
+
+# Turn waterfront into categorical variable
+house_sales$waterfront <- factor(house_sales$waterfront)
+
+# Verify cleaning
+str(house_sales)
+```
+
+## Check for Missing Data
+
+```{r}
+# Count of NAs per column
+colSums(is.na(house_sales))
+```
+There does not appear to be any missing data (at least in terms of NAs).
+
+## Check for Duplicates
+
+```{r}
+# Fully identical rows
+sum(duplicated(house_sales))
+
+# Repeated IDs (same house sold more than once)
+sum(duplicated(house_sales$id))
+
+# Look at the repeated houses side by side
+house_sales %>%
+  group_by(id) %>%
+  filter(n() > 1) %>%
+  arrange(id, date) %>%
+  select(id, date, price, bedrooms, sqft_living) %>%
+  head(10)
+```
+Although there are not any fully identical rows, it appears that 177 houses in the dataset were sold more than once. Repeat sales aren't independent observations, which undermines the independence assumption in our regression models.
+
+## Check for Outliers
+
+```{r}
+# Distribution of bedroom counts
+table(house_sales$bedrooms)
+
+# Summary stats
+summary(house_sales$bedrooms)
+
+# Inspect the suspicious rows
+house_sales %>%
+  filter(bedrooms == 0 | bedrooms >= 10) %>%
+  select(id, bedrooms, bathrooms, sqft_living, price) %>%
+  arrange(desc(bedrooms))
+```
+The house with "33" bedrooms appears to be a data entry mistake (possibly "3" bedrooms?), so we remove it. Houses having "0" bedrooms seems to not make sense, but there can at least be an argument for it (studios), so we keep them.
+
+```{r}
+# Remove the 33 bedroom house
+house_sales <- house_sales %>%
+  filter(bedrooms != 33)
+```
+
+```{r}
+table(house_sales$bathrooms)
+
+# Zero bathrooms
+house_sales %>%
+  filter(bathrooms == 0) %>%
+  select(id, bedrooms, bathrooms, sqft_living, price)
+```
+It doesn't really make sense for a house to have 0 bathrooms, so we remove these 10 entries.
+
+```{r}
+house_sales_clean <- house_sales %>%
+  filter(bathrooms != 0)
+```
+
+## Export the Data
+```{r}
+write.csv(house_sales_clean, file = "house_sales_clean.csv", row.names = FALSE)
+```
