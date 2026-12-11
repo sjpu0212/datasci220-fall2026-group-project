@@ -1,0 +1,218 @@
+---
+title: "Model 3 + Advanced Analysis"
+author: "Ryan Wang"
+date: "2026-12-11"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+# Import the data
+house_sales <- read.csv("house_sales_clean.csv")
+
+# Import libraries
+library(leaps)
+library(caret)
+library(mosaic)
+library(rpart)
+library(rpart.plot)
+library(dplyr)
+```
+
+# Covariate Selection
+```{r}
+# Convert and drop columns
+model_data <- house_sales %>%
+  mutate(renovated = as.integer(yr_renovated > 0)) %>%
+  select(-id, -date, -sqft_lot, -sqft_above, -sqft_basement,
+         -zipcode, -lat, -long, -yr_renovated, -sqft_living15, -sqft_lot15)
+```
+
+Justification: `id` and `date` shouldn't have anything to do with the price. Collinearity is a concern, so we picked `sqft_living` and dropped `sqft_lot`, `sqft_above`, `sqft_basement`, `sqft_living15`, and `sqft_lot15`. `zipcode` is numeric, so we drop it. `lat` and `long` only make sense together, and we don't expect them to be linear with price. For `yr_renovated`, 0 means "never renovated," so we drop it and replace it with a 0/1 `renovated` indicator.
+
+```{r}
+regfit.fwd = regsubsets(price ~ ., data = model_data, nvmax = 11, method="forward") #nvmax: max number of predictors
+summary(regfit.fwd)
+```
+
+```{r}
+reg.summary <- summary(regfit.fwd) #get the summary
+
+par(mfrow=c(2,2))
+#rss plot -  NOT USEFUL
+plot(reg.summary$rss ,xlab="Number of Variables ",ylab="RSS (not useful)",type="o")
+
+#adjr2 plot
+plot(reg.summary$adjr2 ,xlab="Number of Variables ", ylab="Adjusted RSq",type="o")
+max_adjr2 <- which.max(reg.summary$adjr2)
+points(max_adjr2,reg.summary$adjr2[max_adjr2], col="red",cex=2,pch=20)
+
+# AIC criterion (Cp) to minimize
+plot(reg.summary$cp ,xlab="Number of Variables ",ylab="Cp", type='o')
+min_cp <- which.min(reg.summary$cp )
+points(min_cp, reg.summary$cp[min_cp],col="red",cex=2,pch=20)
+
+# BIC criterion to minimize
+plot(reg.summary$bic ,xlab="Number of Variables ",ylab="BIC",type='o')
+min_bic <- which.min(reg.summary$bic)
+points(min_bic,reg.summary$bic[min_bic],col="red",cex=2,pch=20)
+```
+From the Adjusted RSq graph, we see that it starts to flatten out after 5 variables. Similarly, the AIC (Cp) and BIC start to flatten out after 5 variables.
+
+
+```{r}
+reg.summary$which[5, ]      # variables in the best 5-variable model
+```
+Based on the forward stepwise selection algorithm, the model should include these 5 variables: `sqft_living`, `waterfront`, `view`, `grade`, and `yr_built`.
+
+# Model 3
+```{r}
+# Define Model 3
+model3 <- lm(price ~ sqft_living + waterfront + view + grade + yr_built, data = model_data)
+summary(model3)
+```
+
+## Cross Validation
+```{r}
+# Setting seed to generate a reproducible random sampling
+set.seed(123)
+
+# Use k-fold CV where k = 10
+train_control <- trainControl(method = "cv",
+                              number = 10)
+# Set the model
+model <- train(price ~ sqft_living + waterfront + view + grade + yr_built, data = model_data,
+               method = "lm",
+               trControl = train_control)
+
+print(model)
+
+# View results
+model$results$RMSE^2
+```
+## Diagnostics
+
+### Normality
+```{r}
+model_data <- model_data %>% add_residuals(model3) #add_residuals from package modelr
+
+qqnorm(model_data$resid)
+qqline(model_data$resid, lwd = 2, lty = 2, col = 'blue' ) # add a line joining the first and third quartiles of each distribution
+```
+
+```{r}
+# Histogram of the residuals
+hist(model_data$resid, prob = TRUE, breaks = 20, col = "lightcoral", main = "Residual histogram")
+
+# Creating a Normality density line
+grid = sort(model_data$resid )
+lines(grid,
+      dnorm(grid,
+            mean = mean(model_data$resid),
+            sd = sd(model_data$resid)), 
+      col = 'maroon', lwd = 2 ) #adding line from dnomr
+```
+Based on Q-Q Plot and histogram, normality assumption is not met.
+
+### Mean Zero and Homoscedasticity
+
+```{r}
+mplot(model3)
+```
+
+In the Residuals vs. Fitted plot and the Scale-Location plot, we see that there is a funnel shape, so homoscedasticity is not met. Additionally, in the Residuals vs. Fitted plot, we see that the line (which is supposed to be flat around 0) is instead a curve. This means that the mean zero assumption is also not met.
+
+## Addressing the Problems
+
+### Mean-Zero Violation
+
+#### Refitting the Model
+```{r}
+model3_log <- lm(log(price) ~ sqft_living + waterfront + view + grade + yr_built, data = model_data)
+summary(model3_log)
+```
+
+#### Checking the Diagnostics Again
+```{r}
+plot(model3_log, which = 1)   # Residuals vs Fitted
+plot(model3_log, which = 3)   # Scale-Location
+plot(model3_log, which = 2)   # Normal Q-Q
+```
+
+The diagnostics look a lot better.
+
+### Non-Normal Residuals + Non-Constant Variance
+
+#### Bootstrapping
+
+```{r}
+set.seed(123)
+B <- 5000
+n <- nrow(model_data)
+
+p <- length(coef(model3_log))                 # number of coefficients
+boot_coefs <- matrix(NA, nrow = B, ncol = p)
+colnames(boot_coefs) <- names(coef(model3_log))
+
+for (i in 1:B) {
+  boot_ids <- sample(1:n, size = n, replace = TRUE)
+  samp <- model_data[boot_ids, ]
+  boot_model <- lm(log(price) ~ sqft_living + waterfront + view + grade + yr_built, data = samp)
+  boot_coefs[i, ] <- coef(boot_model)
+}
+
+head(boot_coefs)
+```
+
+```{r}
+ci <- apply(boot_coefs, 2, quantile, probs = c(0.025, 0.975))
+ci
+
+# Back-transform to percent change in price
+transformed <- (exp(ci) - 1) * 100
+transformed
+```
+Holding the other variables constant, each additional square foot of living space is associated with an estimated 0.019% to 0.020% increase in price. We are 95% confident that the true average effect in the population of King County sales lies in this range.
+
+Holding the other variables constant, having a waterfront view is associated with an estimated 32.37% to 50.07% increase in price. We are 95% confident that the true average effect in the population of King County sales lies in this range.
+
+```{r}
+reject_H0 <- ci[1, ] > 0 | ci[2, ] < 0
+reject_H0
+```
+
+Since the values are all true, we know that each coefficient's interval excludes 0.
+
+The 95% bootstrap interval for `sqft_living` does not contain 0, so we reject H₀ at the 5% level and conclude there is evidence of an association with price.
+
+The 95% bootstrap interval for `waterfront` does not contain 0, so we reject H₀ at the 5% level and conclude there is evidence of an association with price.
+
+```{r}
+anova(model3_log)
+```
+The ANOVA F-tests assess whether each predictor explains a significant portion of the variation in log price. All have p-values < 0.05, indicating each contributes.
+
+Caveat: ANOVA F-tests assume normal, constant-variance errors, which our diagnostics showed don't hold (or hold only partly after the log transform). Therefore, the ANOVA is a supplement, and the bootstrap intervals are a more robust measure allowing us to draw the inferential conclusions.
+
+# Advanced Topic Analysis (Tree)
+
+```{r}
+model_data <- model_data %>% select(-resid)
+
+price_tree <- rpart(price ~ ., 
+                    data = model_data, 
+                    method = "anova")
+price_tree
+```
+
+```{r}
+model_data_k <- model_data
+model_data_k$price_k <- model_data_k$price / 1000
+model_data_k$price <- NULL
+
+tree_k <- rpart(price_k ~ ., data = model_data_k, method = "anova")
+rpart.plot(tree_k, digits = 4,
+           main = "Regression Tree for House Price",
+           sub  = "Node values are mean prices in thousands of dollars")
+```
