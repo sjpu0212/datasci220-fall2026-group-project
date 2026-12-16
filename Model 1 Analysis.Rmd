@@ -1,6 +1,6 @@
 ---
 title: "Model 1 - Parallel-Lines Model with Backward Selection"
-author: "Songjie Pu & Elijah"
+author: "Songjie Pu & Elijah Coulanges"
 date: "`r format(Sys.time(), '%e %B %Y')`"
 output: pdf_document
 ---
@@ -14,6 +14,8 @@ library(caret)
 library(dplyr)
 library(ggplot2)
 library(modelr)
+library(sandwich)
+library(lmtest)
 
 # Import the cleaned data
 house_sales <- read.csv("house_sales_clean.csv")
@@ -286,6 +288,11 @@ reject_H0
 ```
 
 For every coefficient marked `TRUE`, the 95% bootstrap interval excludes 0, so we reject H0 at the 5% level and conclude there is evidence of an association with log price, holding the other predictors constant.
+
+```{r}
+coeftest(model1)
+```
+As with the confidence interval above, each coefficient has a p-value below the threshold of statistical significance of 0.05. We reject the null hypothesis and believe that each of our chosen predictors (holding unchosen predictors constant at their median) has a coefficient unequal to 0. This indicates that they each have an associated with log(price) of housing.
 
 ### ANOVA
 
