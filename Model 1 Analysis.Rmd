@@ -1,0 +1,305 @@
+---
+title: "Model 1 - Parallel-Lines Model with Backward Selection"
+author: "Songjie Pu & Elijah Coulanges"
+date: "`r format(Sys.time(), '%e %B %Y')`"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+# Import libraries
+library(leaps)
+library(caret)
+library(dplyr)
+library(ggplot2)
+library(modelr)
+library(sandwich)
+library(lmtest)
+
+# Import the cleaned data
+house_sales <- read.csv("house_sales_clean.csv")
+```
+
+# Covariate Selection
+
+```{r}
+# Same candidate pool as Model 3
+model_data <- house_sales %>%
+  mutate(renovated  = factor(as.integer(yr_renovated > 0)),
+         waterfront = factor(waterfront)) %>%
+  select(-id, -date, -sqft_lot, -sqft_above, -sqft_basement,
+         -zipcode, -lat, -long, -yr_renovated, -sqft_living15, -sqft_lot15)
+
+str(model_data)
+```
+
+Justification: we use the same candidate pool as Model 3. `id` and `date` shouldn't have anything to do with the price. Collinearity is a concern, so we keep `sqft_living` and drop `sqft_lot`, `sqft_above`, `sqft_basement`, `sqft_living15`, and `sqft_lot15`. `zipcode` is numeric but not meaningful as a number, so we drop it. `lat` and `long` only make sense together, and we don't expect them to be linear with price. For `yr_renovated`, 0 means "never renovated," so we replace it with a 0/1 `renovated` indicator.
+
+We model `log(price)` from the start, since price is strongly right-skewed and the dollar-scale models (original Model 1, Model 2, Model 3) all violated the mean-zero and constant-variance assumptions.
+
+```{r}
+regfit.bwd <- regsubsets(log(price) ~ ., data = model_data, nvmax = 10, method = "exhaustive") # nvmax: max number of predictors
+summary(regfit.bwd)
+```
+
+```{r, fig.height = 6}
+reg.summary <- summary(regfit.bwd) # get the summary
+
+par(mfrow = c(2, 2))
+# RSS plot - NOT USEFUL (always decreases as variables are added)
+plot(reg.summary$rss, xlab = "Number of Variables", ylab = "RSS (not useful)", type = "o")
+
+# Adjusted R^2 plot (maximize)
+plot(reg.summary$adjr2, xlab = "Number of Variables", ylab = "Adjusted RSq", type = "o")
+max_adjr2 <- which.max(reg.summary$adjr2)
+points(max_adjr2, reg.summary$adjr2[max_adjr2], col = "red", cex = 2, pch = 20)
+
+# AIC criterion (Cp) to minimize
+plot(reg.summary$cp, xlab = "Number of Variables", ylab = "Cp", type = "o")
+min_cp <- which.min(reg.summary$cp)
+points(min_cp, reg.summary$cp[min_cp], col = "red", cex = 2, pch = 20)
+
+# BIC criterion to minimize
+plot(reg.summary$bic, xlab = "Number of Variables", ylab = "BIC", type = "o")
+min_bic <- which.min(reg.summary$bic)
+points(min_bic, reg.summary$bic[min_bic], col = "red", cex = 2, pch = 20)
+```
+
+```{r}
+c(max_adjr2 = max_adjr2, min_cp = min_cp, min_bic = min_bic)
+```
+
+The curves flatten out after about 4-5 variables, but `waterfront` does not enter the model until the 7-variable step. Since we want Model 1 to remain a parallel-lines model (which needs the categorical `waterfront`), we choose the model with the **lowest BIC**: `r min_bic` variables. BIC penalizes extra predictors more heavily than Cp/AIC or adjusted R², so it is the most conservative of the three criteria.
+
+```{r}
+reg.summary$which[min_bic, ] # variables in the BIC-best model
+```
+
+Based on the backward selection algorithm and BIC, the model includes these 9 variables: `bedrooms`, `bathrooms`, `sqft_living`, `floors`, `waterfront`, `view`, `condition`, `grade`, and `yr_built`. Only `renovated` is dropped. This also keeps all three variables from our original Model 1 (`sqft_living`, `waterfront`, `bedrooms`).
+
+# Model 1
+
+$$
+\log(\text{price}_i) = \beta_0 + \beta_1\,\text{bedrooms}_i + \beta_2\,\text{bathrooms}_i + \beta_3\,\text{sqft\_living}_i + \beta_4\,\text{floors}_i + \beta_5\,\text{waterfront}_i + \beta_6\,\text{view}_i + \beta_7\,\text{condition}_i + \beta_8\,\text{grade}_i + \beta_9\,\text{yr\_built}_i + \varepsilon_i
+$$
+
+```{r}
+# Define Model 1
+model1 <- lm(log(price) ~ bedrooms + bathrooms + sqft_living + floors + waterfront +
+               view + condition + grade + yr_built, data = model_data)
+summary(model1)
+```
+
+## Visualization
+
+`waterfront` only shifts the intercept, so on the log scale the waterfront and non-waterfront lines are parallel. We hold the other predictors at their medians.
+
+```{r}
+grid_parallel <- expand.grid(
+  sqft_living = seq(min(model_data$sqft_living), max(model_data$sqft_living), length.out = 50),
+  waterfront  = levels(model_data$waterfront),
+  bedrooms    = median(model_data$bedrooms),
+  bathrooms   = median(model_data$bathrooms),
+  floors      = median(model_data$floors),
+  view        = median(model_data$view),
+  condition   = median(model_data$condition),
+  grade       = median(model_data$grade),
+  yr_built    = median(model_data$yr_built)
+)
+grid_parallel$log_price_pred <- predict(model1, newdata = grid_parallel)
+```
+
+```{r}
+ggplot(model_data, aes(x = sqft_living, y = log(price), color = waterfront)) +
+  geom_point(alpha = 0.2) +
+  geom_line(data = grid_parallel, aes(y = log_price_pred, color = waterfront), linewidth = 1) +
+  labs(title = "Parallel Lines Model (other predictors held at their medians)",
+       x = "sqft_living", y = "log(price)") +
+  theme_minimal()
+```
+
+## Cross Validation
+
+We write the 10-fold cross-validation by hand (instead of using `caret::train()`) so that, in each fold, we can also back-transform the predictions to dollars and measure the error in actual price.
+
+```{r}
+# Setting seed to generate a reproducible random sampling
+set.seed(123)
+
+k <- 10
+n <- nrow(model_data)
+
+# Randomly assign each house to one of the 10 folds (roughly equal sizes)
+folds <- sample(rep(1:k, length.out = n))
+
+# Store the error metrics for each fold
+cv_results <- data.frame(fold         = 1:k,
+                         rmse_log     = NA, mae_log     = NA, r2_log = NA,
+                         rmse_dollars = NA, mae_dollars = NA)
+
+for (i in 1:k) {
+  # Split into training (9 folds) and test (1 fold) sets
+  train_set <- model_data[folds != i, ]
+  test_set  <- model_data[folds == i, ]
+
+  # Fit Model 1 on the training folds only
+  cv_model <- lm(log(price) ~ bedrooms + bathrooms + sqft_living + floors + waterfront +
+                   view + condition + grade + yr_built, data = train_set)
+
+  # Predict on the held-out fold (log scale)
+  pred_log   <- predict(cv_model, newdata = test_set)
+  actual_log <- log(test_set$price)
+
+  # Back-transform each prediction to dollars BEFORE computing the error
+  pred_dollars <- exp(pred_log)
+
+  # Log-scale errors
+  cv_results$rmse_log[i] <- sqrt(mean((actual_log - pred_log)^2))
+  cv_results$mae_log[i]  <- mean(abs(actual_log - pred_log))
+  cv_results$r2_log[i]   <- cor(actual_log, pred_log)^2
+
+  # Dollar errors
+  cv_results$rmse_dollars[i] <- sqrt(mean((test_set$price - pred_dollars)^2))
+  cv_results$mae_dollars[i]  <- mean(abs(test_set$price - pred_dollars))
+}
+
+cv_results
+
+# Average across the 10 folds
+cv_summary <- colMeans(cv_results[, -1])
+round(cv_summary, 4)
+```
+
+```{r}
+# Convert the log-scale errors into "typical percent off"
+# exp(error) is the ratio actual / predicted
+pct_over  <- (exp(cv_summary[c("rmse_log", "mae_log")]) - 1) * 100   # prediction too high by
+pct_under <- (1 - exp(-cv_summary[c("rmse_log", "mae_log")])) * 100  # prediction too low by
+round(rbind(pct_over, pct_under), 1)
+```
+
+**Log scale.** The 10-fold cross-validated RMSE is `r round(cv_summary["rmse_log"], 3)` and the MAE is `r round(cv_summary["mae_log"], 3)` in log(price) units, with a cross-validated R² of `r round(cv_summary["r2_log"], 3)`. This is very close to the in-sample adjusted R², so the model is not overfitting. Because a log difference is a ratio, the MAE means a typical prediction is off by a factor of about `r round(exp(cv_summary["mae_log"]), 2)`: roughly `r round(pct_over["mae_log"])`% too high or `r round(pct_under["mae_log"])`% too low. RMSE weights large misses more heavily, so it corresponds to a slightly larger factor of `r round(exp(cv_summary["rmse_log"]), 2)`.
+
+**Dollar scale.** After back-transforming each prediction with `exp()`, the average absolute difference between predicted and actual sale price (MAE) is about \$`r format(round(cv_summary["mae_dollars"], -3), big.mark = ",")`, and the RMSE is about \$`r format(round(cv_summary["rmse_dollars"], -3), big.mark = ",")`. The RMSE is much larger than the MAE because squaring gives extra weight to a few very expensive houses, where even a typical percentage miss is hundreds of thousands of dollars. Note that `exp()` of a log prediction estimates the typical (median) price rather than the mean, so these dollar predictions run slightly low on average.
+
+## Diagnostics
+
+### Mean Zero and Homoscedasticity
+
+#### Residuals vs Fitted plot
+
+```{r}
+# Residuals vs Fitted
+plot(model1, which = 1)
+```
+
+The red line stays close to 0 across most of the fitted values and only dips at the far right, where there are very few (very expensive) houses. The mean-zero assumption is reasonably met, which is a clear improvement over the curved pattern in the dollar-scale models.
+
+#### Scale-Location plot
+
+```{r}
+# Scale-Location plot
+plot(model1, which = 3)
+```
+
+The Scale-Location line is roughly flat, with a slight upward drift only at the highest fitted values where data is sparse. The funnel shape we saw on the dollar scale is gone, so the homoscedasticity assumption is approximately met.
+
+### Normality
+
+```{r}
+model1_withres <- model_data %>%
+  add_residuals(model1)
+qqnorm(model1_withres$resid, main = "Normal Q-Q Plot")
+qqline(model1_withres$resid, col = "blue", lwd = 2, lty = 2)
+```
+
+```{r}
+hist(model1_withres$resid, prob = TRUE, breaks = 50, col = "lightcoral",
+     main = "Residual Histogram", xlab = "Residuals")
+grid <- sort(model1_withres$resid)
+lines(grid, dnorm(grid, mean = mean(model1_withres$resid),
+                  sd = sd(model1_withres$resid)),
+      col = "maroon", lwd = 2)
+```
+
+The Q-Q plot follows the diagonal line closely, with only slight departures in the far tails, and the residual histogram is roughly bell-shaped and centered at 0. The normality assumption is approximately met.
+
+### Outliers
+
+```{r}
+plot(model1, which = 4)
+```
+
+```{r}
+plot(model1, which = 5)
+```
+
+The largest Cook's distance is about 0.05, far below the usual 0.5 or 1 cutoffs, and no points fall outside the Cook's distance lines on the Residuals vs Leverage plot. A few observations (e.g., 12770) stand out, but none are influential enough to change the fit, so we keep them.
+
+## Testing & Confidence Intervals
+
+### Bootstrap Confidence Intervals
+
+```{r}
+set.seed(123)
+B <- 5000
+n <- nrow(model_data)
+
+p <- length(coef(model1))                 # number of coefficients
+boot_coefs <- matrix(NA, nrow = B, ncol = p)
+colnames(boot_coefs) <- names(coef(model1))
+
+for (i in 1:B) {
+  boot_ids <- sample(1:n, size = n, replace = TRUE)
+  samp <- model_data[boot_ids, ]
+  boot_model <- lm(log(price) ~ bedrooms + bathrooms + sqft_living + floors + waterfront +
+                     view + condition + grade + yr_built, data = samp)
+  boot_coefs[i, ] <- coef(boot_model)
+}
+
+head(boot_coefs)
+```
+
+```{r}
+ci <- apply(boot_coefs, 2, quantile, probs = c(0.025, 0.975))
+ci
+
+# Back-transform to percent change in price
+transformed <- (exp(ci) - 1) * 100
+transformed
+```
+
+Holding the other variables constant, each additional square foot of living space is associated with an estimated `r round(transformed[1, "sqft_living"], 3)`% to `r round(transformed[2, "sqft_living"], 3)`% increase in price (about `r round(transformed[1, "sqft_living"] * 100, 1)`% to `r round(transformed[2, "sqft_living"] * 100, 1)`% per additional 100 sq ft). We are 95% confident that the true average effect in the population of King County sales lies in this range.
+
+Holding the other variables constant, a waterfront property is associated with an estimated `r round(transformed[1, "waterfront1"], 2)`% to `r round(transformed[2, "waterfront1"], 2)`% higher price than a comparable non-waterfront property. We are 95% confident that the true average effect in the population of King County sales lies in this range.
+
+Holding the other variables constant, each additional bedroom is associated with an estimated `r round(transformed[1, "bedrooms"], 2)`% to `r round(transformed[2, "bedrooms"], 2)`% change in price. Once living area is fixed, an extra bedroom means the same space is split into smaller rooms, which is why this effect can be negative.
+
+### Testing the Coefficients
+
+H0: The coefficient equals 0.
+
+HA: The coefficient does not equal 0.
+
+```{r}
+reject_H0 <- ci[1, ] > 0 | ci[2, ] < 0
+reject_H0
+```
+
+For every coefficient marked `TRUE`, the 95% bootstrap interval excludes 0, so we reject H0 at the 5% level and conclude there is evidence of an association with log price, holding the other predictors constant.
+
+```{r}
+coeftest(model1)
+```
+As with the confidence interval above, each coefficient has a p-value below the threshold of statistical significance of 0.05. We reject the null hypothesis and believe that each of our chosen predictors (holding unchosen predictors constant at their median) has a coefficient unequal to 0. This indicates that they each have an associated with log(price) of housing.
+
+### ANOVA
+
+```{r}
+anova(model1)
+```
+
+The ANOVA F-tests assess whether each predictor explains a significant portion of the variation in log price, added in the order listed.
+
+Caveat: ANOVA F-tests assume normal, constant-variance errors. The diagnostics above show these assumptions hold approximately on the log scale, but not perfectly (slight tail departures and a small variance increase at high fitted values). Also, these are sequential (Type I) tests, so each p-value depends on the order the predictors are listed. Therefore, the ANOVA is a supplement, and the bootstrap intervals are the more robust basis for our inferential conclusions.

@@ -1,0 +1,126 @@
+---
+title: "Model 2 Analysis"
+author: "Harry Han and Eric Zhao"
+output: html_document
+editor_options: 
+  markdown: 
+    wrap: 72
+---
+
+## Data and covariate selection
+
+```{r setup, message=FALSE}
+library(ggplot2)
+model_data <- read.csv("house_sales_clean.csv")
+model_data$waterfront <- factor(model_data$waterfront)
+table(model_data$waterfront)
+```
+
+## Model 2: Non-parallel lines
+
+```{r}
+model1 <- lm(log(price) ~ bedrooms + bathrooms + sqft_living + floors +
+               waterfront + view + condition + grade + yr_built,
+             data = model_data)
+
+model2 <- update(model1, . ~ . + sqft_living:waterfront)
+summary(model2)
+```
+
+```{r}
+b <- coef(model2)
+slope <- b["sqft_living"]
+interaction_effect <- b["sqft_living:waterfront1"]
+pct <- 100 * (exp(100 * c(slope, slope + interaction_effect)) - 1)
+names(pct) <- c("Non-waterfront", "Waterfront")
+round(pct, 2)
+```
+
+## Visualization
+
+```{r, fig.width=8, fig.height=5}
+grid <- expand.grid(
+  sqft_living = seq(1000, 5000, by = 100),
+  waterfront = levels(model_data$waterfront)
+)
+grid$waterfront <- factor(grid$waterfront)
+grid$bedrooms <- median(model_data$bedrooms)
+grid$bathrooms <- median(model_data$bathrooms)
+grid$floors <- median(model_data$floors)
+grid$view <- median(model_data$view)
+grid$condition <- median(model_data$condition)
+grid$grade <- median(model_data$grade)
+grid$yr_built <- median(model_data$yr_built)
+grid$fit <- predict(model2, newdata = grid)
+
+ggplot(grid, aes(sqft_living, fit, color = waterfront)) +
+  geom_line(linewidth = 1.2) +
+  scale_color_manual(values = c("#245684", "#B54919"), labels = c("No", "Yes")) +
+  labs(title = "Living area and fitted log price by waterfront status",
+       subtitle = "Other predictors held at their sample medians",
+       x = "Living area (square feet)", y = "Fitted log price",
+       color = "Waterfront") +
+  theme_minimal()
+```
+
+## 10-fold cross-validation
+
+```{r}
+set.seed(123)
+n <- nrow(model_data)
+folds <- sample(rep(1:10, length.out = n))
+
+cv <- function(model) {
+  errors <- matrix(NA, 10, 4)
+  colnames(errors) <- c("RMSE_log", "MAE_log", "RMSE_USD", "MAE_USD")
+
+  for (i in 1:10) {
+    train <- model_data[folds != i, ]
+    test <- model_data[folds == i, ]
+    fit <- lm(formula(model), data = train)
+    pred <- predict(fit, newdata = test)
+
+    log_error <- log(test$price) - pred
+    dollar_error <- test$price - exp(pred)
+    errors[i, ] <- c(sqrt(mean(log_error^2)), mean(abs(log_error)),
+                     sqrt(mean(dollar_error^2)), mean(abs(dollar_error)))
+  }
+  colMeans(errors)
+}
+
+results <- rbind(Model1 = cv(model1), Model2 = cv(model2))
+round(results, 6)
+```
+
+## Model diagnostics
+
+```{r, fig.width=9, fig.height=7}
+par(mfrow = c(2, 2))
+plot(model2)
+par(mfrow = c(1, 1))
+```
+
+## Bootstrap confidence interval and hypothesis test
+
+```{r}
+set.seed(123)
+B <- 5000
+boot_diff <- numeric(B)
+X <- model.matrix(model2)
+y <- log(model_data$price)
+
+for (i in 1:B) {
+  ids <- sample(1:n, n, replace = TRUE)
+  fit <- lm.fit(X[ids, ], y[ids])
+  boot_diff[i] <- 100 * fit$coefficients["sqft_living:waterfront1"]
+}
+
+ci <- quantile(boot_diff, c(0.025, 0.975))
+ci
+```
+
+## ANOVA and model comparison
+
+```{r}
+anova(model1, model2)
+```
