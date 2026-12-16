@@ -18,7 +18,127 @@ library(mosaic)
 library(rpart)
 library(rpart.plot)
 library(dplyr)
+library(tidyr)
 library(modelr)
+library(ggplot2)
+library(scales)
+library(knitr)
+library(kableExtra)
+```
+
+# Visualizations
+
+## Price
+```{r}
+# Calculate median and mean for reference lines
+median_price <- median(house_sales$price, na.rm = TRUE)
+mean_price   <- mean(house_sales$price, na.rm = TRUE)
+
+ggplot(house_sales, aes(x = price)) +
+  geom_histogram(
+    binwidth = 100000,
+    fill = "#2b5c8f",
+    color = "white",
+    alpha = 0.9
+  ) +
+  # Vertical lines for median and mean
+  geom_vline(xintercept = median_price, color = "#d95f02", linetype = "dashed", linewidth = 1) +
+  geom_vline(xintercept = mean_price, color = "#1b9e77", linetype = "dotted", linewidth = 1) +
+  # Direct text annotations on the plot
+  annotate(
+    "text",
+    x = median_price + 120000,
+    y = Inf,
+    label = paste0("Median: ", dollar(median_price)),
+    vjust = 2,
+    hjust = 0,
+    color = "#d95f02",
+    fontface = "bold",
+    size = 4
+  ) +
+  annotate(
+    "text",
+    x = mean_price + 120000,
+    y = Inf,
+    label = paste0("Mean: ", dollar(mean_price)),
+    vjust = 3.8,
+    hjust = 0,
+    color = "#1b9e77",
+    fontface = "bold",
+    size = 4
+  ) +
+  scale_x_continuous(
+    labels = label_dollar(scale = 1e-6, suffix = "M"),
+    breaks = seq(0, 8000000, by = 1000000)
+  ) +
+  scale_y_continuous(labels = label_comma()) +
+  labs(
+    title = "Distribution of King County House Sale Prices",
+    subtitle = "May 2014–May 2015",
+    x = "Sale Price (Millions)",
+    y = "Number of Homes"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    panel.grid.minor = element_blank()
+  )
+```
+
+## Waterfront
+```{r}
+waterfront_table <- house_sales %>%
+  mutate(
+    waterfront_status = ifelse(waterfront == 1, "Yes (Waterfront)", "No (Non-Waterfront)")
+  ) %>%
+  group_by(waterfront_status) %>%
+  summarise(
+    count = n(),
+    percent = round(n() / nrow(house_sales) * 100, 2),
+    min_price = dollar(min(price, na.rm = TRUE)),
+    median_price = dollar(median(price, na.rm = TRUE)),
+    mean_price = dollar(round(mean(price, na.rm = TRUE), 0)),
+    max_price = dollar(max(price, na.rm = TRUE))
+  ) %>%
+  rename(
+    `Waterfront Status` = waterfront_status,
+    `Homes (n)` = count,
+    `Share (%)` = percent,
+    `Min Price` = min_price,
+    `Median Price` = median_price,
+    `Mean Price` = mean_price,
+    `Max Price` = max_price
+  )
+print(waterfront_table)
+
+knitr::kable(waterfront_table, format.args = list(big.mark = ","), align = "lrrrrrr")
+```
+
+## Other Variables
+```{r}
+summary_table <- house_sales %>%
+  select(
+    price, bedrooms, bathrooms, sqft_living, floors, view, condition, grade, yr_built
+  ) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "variable",
+    values_to = "value"
+  ) %>%
+  group_by(variable) %>%
+  summarise(
+    Minimum = min(value, na.rm = TRUE),
+    Median = median(value, na.rm = TRUE),
+    Mean = round(mean(value, na.rm = TRUE), 2),
+    Maximum = max(value, na.rm = TRUE)
+  ) %>%
+  # Order the variables
+  mutate(variable = factor(variable, levels = c(
+    "price", "bedrooms", "bathrooms", "sqft_living", "floors", "view", "condition", "grade", "yr_built"
+  ))) %>%
+  arrange(variable)
+
+knitr::kable(summary_table, format.args = list(big.mark = ","))
 ```
 
 # Covariate Selection
@@ -43,14 +163,14 @@ reg.summary.2 <- summary(regfit.fwd.2) #get the summary
 
 par(mfrow=c(2,2))
 #rss plot -  NOT USEFUL
-plot(reg.summary.2$rss ,xlab="Number of Variables ",ylab="RSS (not useful)",type="o")
+plot(reg.summary.2$rss ,xlab="Number of Variables ",ylab="RSS",type="o")
 
 #adjr2 plot
 plot(reg.summary.2$adjr2 ,xlab="Number of Variables ", ylab="Adjusted RSq",type="o")
 max_adjr2 <- which.max(reg.summary.2$adjr2)
 points(max_adjr2,reg.summary.2$adjr2[max_adjr2], col="red",cex=2,pch=20)
 
-# AIC criterion (Cp) to minimize
+# Cp criterion to minimize
 plot(reg.summary.2$cp ,xlab="Number of Variables ",ylab="Cp", type='o')
 min_cp <- which.min(reg.summary.2$cp )
 points(min_cp, reg.summary.2$cp[min_cp],col="red",cex=2,pch=20)
@@ -60,7 +180,7 @@ plot(reg.summary.2$bic ,xlab="Number of Variables ",ylab="BIC",type='o')
 min_bic <- which.min(reg.summary.2$bic)
 points(min_bic,reg.summary.2$bic[min_bic],col="red",cex=2,pch=20)
 ```
-From the Adjusted RSq graph, we see that it starts to flatten out after 3 variables. Similarly, the AIC (Cp) and BIC start to flatten out after 3 variables.
+From the Adjusted RSq graph, we see that it starts to flatten out after 3 variables. Similarly, the Cp and BIC start to flatten out after 3 variables.
 
 ```{r}
 reg.summary.2$which[3, ]      # variables in the best 3-variable model
@@ -74,6 +194,45 @@ Based on the forward stepwise selection algorithm, the model should include thes
 model_3 <- lm(log(price) ~ sqft_living + grade + yr_built, data = model_data)
 summary(model_3)
 ```
+
+## Graph
+```{r}
+prediction_data <- expand.grid(
+  sqft_living = seq(
+    min(model_data$sqft_living),
+    max(model_data$sqft_living),
+    length.out = 100
+  ),
+  grade = sort(unique(model_data$grade))
+)
+
+prediction_data$yr_built <- median(model_data$yr_built)
+
+prediction_data$predicted_price <- predict(
+  model_3,
+  newdata = prediction_data
+)
+```
+
+```{r}
+ggplot(model_data,
+       aes(x = sqft_living, y = log(price))) +
+  geom_point(aes(color = factor(grade)), alpha = 0.15) +
+  geom_line(
+    data = prediction_data,
+    aes(x = sqft_living, y = predicted_price,
+        color = factor(grade)),
+    linewidth = 1
+  ) +
+  labs(
+    title = "Parallel Lines Model (yr_built held at median)",
+    x = "Square Feet of Living Space",
+    y = "Log(price)",
+    color = "grade"
+  ) +
+  theme_minimal()
+```
+
 ## Cross Validation
 
 ```{r}
@@ -105,7 +264,12 @@ qqline(model_data$resid, lwd = 2, lty = 2, col = 'blue' ) # add a line joining t
 
 ```{r}
 # Histogram of the residuals
-hist(model_data$resid, prob = TRUE, breaks = 20, col = "lightcoral", main = "Residual histogram")
+hist(model_data$resid,
+     prob = TRUE,
+     breaks = 20,
+     col = "lightcoral",
+     main = "Residual histogram",
+     xlab = "Residuals")
 
 # Creating a Normality density line
 grid = sort(model_data$resid )
@@ -146,12 +310,27 @@ head(boot_coefs)
 ```
 
 ```{r}
-ci <- apply(boot_coefs, 2, quantile, probs = c(0.025, 0.975))
-ci
+ci <- apply(boot_coefs, 2, quantile,
+            probs = c(0.025, 0.975))
 
-# Back-transform to percent change in price
+# transform into % change on price
 transformed <- (exp(ci) - 1) * 100
-transformed
+# Remove intercept
+transformed <- transformed[, colnames(transformed) != "(Intercept)"]
+
+results_table <- data.frame(
+  `Lower 95% CI (%)` = format(round(transformed[1, ], 3), scientific = FALSE),
+  `Upper 95% CI (%)` = format(round(transformed[2, ], 3), scientific = FALSE),
+  check.names = FALSE
+)
+
+knitr::kable(
+  results_table,
+  format = "latex",
+  digits = 2,
+  caption = "Bootstrap 95% Confidence Intervals",
+  booktabs = TRUE
+)
 ```
 Holding the other variables constant, each additional square foot of living space is associated with an estimated 0.0199% to 0.0217% increase in price. We are 95% confident that the true average effect in the population of King County sales lies in this range.
 
@@ -159,17 +338,56 @@ Holding the other variables constant, each additional increase in grade is assoc
 
 ```{r}
 reject_H0 <- ci[1, ] > 0 | ci[2, ] < 0
-reject_H0
+reject_H0 <- reject_H0[names(reject_H0) != "(Intercept)"]
+
+results_rejection <- data.frame(
+  `Reject H0?` = ifelse(reject_H0, "Yes", "No"),
+  check.names = FALSE
+)
+
+knitr::kable(
+  results_rejection,
+  format = "latex",
+  caption = "Hypothesis Test Results (5% Significance Level)",
+  booktabs = TRUE
+)
 ```
 
 Since the values are all true, we know that each coefficient's interval excludes 0.
 
-The 95% bootstrap interval for `sqft_living` does not contain 0, so we reject H₀ at the 5% level and conclude there is evidence of an association with price.
+The 95% bootstrap interval for `sqft_living` does not contain 0, so we reject H0 at the 5% level and conclude there is evidence of an association with price.
 
-The 95% bootstrap interval for `grade` does not contain 0, so we reject H₀ at the 5% level and conclude there is evidence of an association with price.
+The 95% bootstrap interval for `grade` does not contain 0, so we reject H0 at the 5% level and conclude there is evidence of an association with price.
 
 ```{r}
-anova(model_3)
+anova_results <- as.data.frame(anova(model_3))
+
+anova_results$Predictor <- rownames(anova_results)
+rownames(anova_results) <- NULL
+
+anova_results <- anova_results[, c("Predictor", "Df", "Sum Sq", "Mean Sq", "F value", "Pr(>F)")]
+
+anova_results$`Pr(>F)` <- vapply(
+  anova(model_3)[, "Pr(>F)"],
+  function(x) {
+    if (is.na(x)) {
+      NA_character_
+    } else if (x == 0) {
+      "< 1e-16"
+    } else {
+      format(x, scientific = FALSE, digits = 15)
+    }
+  },
+  character(1)
+)
+
+knitr::kable(
+  anova_results,
+  format = "latex",
+  caption = "ANOVA Results for Model 3",
+  booktabs = TRUE,
+  escape = TRUE
+)
 ```
 The ANOVA F-tests assess whether each predictor explains a significant portion of the variation in log price. All have p-values < 0.05, indicating each contributes.
 
