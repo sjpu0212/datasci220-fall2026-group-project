@@ -294,6 +294,21 @@ coeftest(model1)
 ```
 As with the confidence interval above, each coefficient has a p-value below the threshold of statistical significance of 0.05. We reject the null hypothesis and believe that each of our chosen predictors (holding unchosen predictors constant at their median) has a coefficient unequal to 0. This indicates that they each have an associated with log(price) of housing.
 
+```{r}
+curve(dt(x, df = 21592), 
+      from = -20, to = 20, 
+      main = "Student's t-Distribution", 
+      xlab = "t-value", 
+      ylab = "Density", 
+      lwd = 2, 
+      col = "blue")
+abline(v = c(-1.96, 1.96), col = c("red", "red"), lty = 2, lwd = 3)
+
+tvalues <- unname(coeftest(model1)[, "t value"])
+ytvalues <- dt(tvalues, df = 21592)
+points(x = tvalues, y = ytvalues, lwd = 3)
+```
+
 ### ANOVA
 
 ```{r}
